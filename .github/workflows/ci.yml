@@ -136,10 +136,10 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository }}
           flavor: |
-            latest=auto
+            latest=false
           # sha-<commit> is the tag that gets deployed. Only a push to main publishes it (a pull
           # request builds without pushing), so a later v* tag run cannot rebuild and overwrite it.
-          # "latest" comes only with a v* tag, and nothing deploys it.
+          # No "latest" tag is ever published, not even for a v* tag.
           tags: |
             type=sha,prefix=sha-,format=long,enable=${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' }}
             type=raw,value=main,enable={{is_default_branch}}
