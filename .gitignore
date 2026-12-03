@@ -59,3 +59,11 @@ out/
 *.pid.lock
 
 *.DS_Store
+
+# Secrets and database backups
+.env.*
+!.env.example
+*.dump
+
+# Ruff
+.ruff_cache/

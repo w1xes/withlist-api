@@ -1,10 +1,14 @@
-FROM python:3.11-slim
+# Development image with auto reload. Not used by compose.yaml, CI or deployment.
+FROM python:3.11.18-slim-trixie
+
+ENV PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_ROOT_USER_ACTION=ignore
 
 WORKDIR /app
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir -r requirements.txt
+RUN pip install -r requirements.txt
 
 COPY . .
 
@@ -12,13 +16,9 @@ EXPOSE 8000
 
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
 
-#docker build -f Dockerfile.dev -t fastapi-app-dev .
-#docker run -p 8000:8000 -v $(pwd):/app fastapi-app-dev
-# docker run -d \
-#  --name fastapi-dev \
-#  --link zen_lamport:zen_lamport \
-#  --link redis-stack-server:redis-stack-server \
-#  -p 8000:8000 \
-#  -v $(pwd):/app \
-#  --env-file .env.docker \
-#  fastapi-app-dev
+# Start Postgres and Redis first: docker compose up -d --wait postgres redis migrate
+# docker build -f Dockerfile.dev -t withlist-api-dev:local .
+# The container needs the same variables as the application (see README.md), for example:
+# docker run --rm --network withlist_default -p 8000:8000 -v "$(pwd):/app" \
+#   -e DB_HOST=postgres -e DB_USER=withlist -e DB_NAME=withlist -e DB_PASSWORD -e DB_SSLMODE=disable \
+#   -e REDIS_URL=redis://redis:6379/0 -e SECRET_KEY withlist-api-dev:local
