@@ -1,2 +1,0 @@
-# Shell scripts run on Linux runners: keep LF even with core.autocrlf=true.
-*.sh text eol=lf

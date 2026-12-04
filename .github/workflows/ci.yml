@@ -100,9 +100,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-    outputs:
-      # Digest behind sha-<commit>. The release checks it, so production gets what staging got.
-      digest: ${{ steps.published.outputs.digest || steps.build.outputs.digest }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -123,15 +120,8 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Look for an image of this commit in the registry
-        id: published
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        env:
-          IMAGE: ghcr.io/${{ github.repository }}:sha-${{ github.sha }}
-        run: bash .github/scripts/published-image.sh
       - name: Image tags and labels
         id: meta
-        if: steps.published.outputs.digest == ''
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/${{ github.repository }}
@@ -147,8 +137,6 @@ jobs:
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}}
       - name: Build and publish image
-        id: build
-        if: steps.published.outputs.digest == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -179,7 +167,6 @@ jobs:
     uses: ./.github/workflows/release.yml
     with:
       sha: ${{ github.sha }}
-      digest: ${{ needs.image.outputs.digest }}
       environment: staging
     # Required for the environment secrets to reach the jobs of the called workflow.
     secrets: inherit
@@ -188,8 +175,8 @@ jobs:
     name: Production
     # Skipped unless migration, deploy and smoke test of staging all succeeded.
     needs: [image, staging]
-    # The results are checked by name: the staging call always contains a skipped job (the production
-    # one), and the implicit success() would then skip this job as well.
+    # The results are checked by name, so that a skipped job inside the staging call cannot make
+    # the implicit success() skip this job.
     if: >-
       !cancelled() && needs.image.result == 'success' && needs.staging.result == 'success' &&
       github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
@@ -204,41 +191,8 @@ jobs:
     uses: ./.github/workflows/release.yml
     with:
       sha: ${{ github.sha }}
-      digest: ${{ needs.image.outputs.digest }}
       environment: production
     secrets: inherit
-
-  # Writes released-<commit>, the proof the rollback workflow asks for, only after the whole
-  # production release succeeded. A job of its own, so that no deploy job can write to the registry;
-  # it names no environment, so it asks for no approval and records no deployment.
-  mark-released:
-    name: Mark production release
-    needs: [image, production]
-    # By name, for the same reason as above: jobs were skipped earlier in this run.
-    if: >-
-      !cancelled() && needs.image.result == 'success' && needs.production.result == 'success' &&
-      github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          persist-credentials: false
-      - name: Log in to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Tag the released image
-        env:
-          IMAGE: ghcr.io/${{ github.repository }}:sha-${{ github.sha }}
-          EXPECTED_SHA: ${{ github.sha }}
-          EXPECTED_DIGEST: ${{ needs.image.outputs.digest }}
-        run: bash .github/scripts/mark-released.sh
 
   # Informational only: findings and failures of this job do not block anything.
   scan:
