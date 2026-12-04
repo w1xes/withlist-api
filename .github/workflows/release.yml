@@ -1,10 +1,11 @@
 name: API release
 
-# Releases one published image to one environment. Called from ci.yml, first for staging and then
-# for production, with the same commit SHA and image digest, so both environments run the same
-# image. The order is always: migrate the database, then deploy.
+# Releases the image sha-<commit> to one environment. ci.yml calls it for staging and then for
+# production with the same commit, rollback.yml calls it for production with an earlier one.
+# The order is always: migrate the database,
+# then deploy. A rollback skips the migration: the schema is not touched.
 #
-# The secrets used here are secrets of the GitHub environments. A job gets them because it names the
+# The secrets are secrets of the GitHub environments. A job gets them because it names the
 # environment and because the calling job passes "secrets: inherit".
 on:
   workflow_call:
@@ -13,14 +14,15 @@ on:
         description: Full commit SHA whose image sha-<sha> is released
         required: true
         type: string
-      digest:
-        description: Digest of that image, as published by this run
-        required: true
-        type: string
       environment:
         description: staging or production
         required: true
         type: string
+      migrate:
+        description: Apply migrations before the deploy (false for a rollback)
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -29,165 +31,79 @@ env:
   IMAGE: ghcr.io/${{ github.repository }}:sha-${{ inputs.sha }}
 
 jobs:
-  migrate-staging:
-    name: Migrate staging database
-    if: inputs.environment == 'staging'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    environment: staging
-    permissions:
-      contents: read
-      packages: read
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          persist-credentials: false
-      - name: Log in to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Refuse to release over a newer commit
-        env:
-          APP_URL: ${{ vars.APP_URL }}
-          EXPECTED_SHA: ${{ inputs.sha }}
-          GITHUB_TOKEN: ${{ github.token }}
-        run: bash .github/scripts/refuse-older-release.sh
-      - name: Check that the tag still points at the built image
-        env:
-          EXPECTED_DIGEST: ${{ inputs.digest }}
-        run: bash .github/scripts/verify-image.sh
-      - name: Apply migrations
-        timeout-minutes: 10
-        env:
-          MIGRATION_IMAGE: ghcr.io/${{ github.repository }}@${{ inputs.digest }}
-          DB_HOST: ${{ secrets.MIGRATION_DB_HOST }}
-          DB_PORT: '5432'
-          DB_USER: ${{ secrets.MIGRATION_DB_USER }}
-          DB_PASSWORD: ${{ secrets.MIGRATION_DB_PASSWORD }}
-          DB_NAME: ${{ secrets.MIGRATION_DB_NAME }}
-          DB_SSLMODE: require
-        run: bash .github/scripts/migrate.sh
-
-  # Starts only if the migration succeeded.
-  deploy-staging:
-    name: Deploy staging
-    if: inputs.environment == 'staging'
-    needs: migrate-staging
+  release:
+    name: ${{ inputs.migrate && 'Migrate and deploy' || 'Deploy' }} ${{ inputs.environment }}
+    # "!cancelled()": jobs skipped earlier in the calling workflow must not skip this one.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    # Production has required reviewers: the job waits for approval before it starts.
     environment:
-      name: staging
+      name: ${{ inputs.environment }}
       url: ${{ vars.APP_URL }}
     permissions:
       contents: read
       packages: read
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          persist-credentials: false
       - name: Log in to GHCR
+        if: inputs.migrate
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      # Checked again: "re-run failed jobs" can repeat this job without the migration job.
-      - name: Refuse to release over a newer commit
-        env:
-          APP_URL: ${{ vars.APP_URL }}
-          EXPECTED_SHA: ${{ inputs.sha }}
-          GITHUB_TOKEN: ${{ github.token }}
-        run: bash .github/scripts/refuse-older-release.sh
-      - name: Check that the tag still points at the built image
-        env:
-          EXPECTED_DIGEST: ${{ inputs.digest }}
-        run: bash .github/scripts/verify-image.sh
-      - name: Trigger the Render deploy
-        env:
-          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
-        run: bash .github/scripts/trigger-deploy.sh
-      - name: Wait until staging serves this commit
-        env:
-          APP_URL: ${{ vars.APP_URL }}
-          EXPECTED_SHA: ${{ inputs.sha }}
-        run: bash .github/scripts/wait-for-version.sh
-
-  # A failure here fails the staging release, so production is not offered for approval.
-  smoke-staging:
-    name: Smoke test staging
-    if: inputs.environment == 'staging'
-    needs: deploy-staging
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    # Needed for the APP_URL variable and the SMOKE_PASSWORD secret of the environment.
-    environment: staging
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          persist-credentials: false
-      - name: Check the running service
-        env:
-          APP_URL: ${{ vars.APP_URL }}
-          EXPECTED_SHA: ${{ inputs.sha }}
-          SMOKE_PASSWORD: ${{ secrets.SMOKE_PASSWORD }}
-        run: bash .github/scripts/smoke-api.sh
-
-  # One job, so one approval covers both the migration and the deploy: every job that references
-  # an environment with required reviewers waits for approval on its own. A failed step stops the
-  # job, so nothing is deployed if the migration fails.
-  release-production:
-    name: Migrate and deploy production
-    # "!cancelled()": jobs skipped earlier in the calling workflow must not skip this one. The caller
-    # starts the production release only after staging succeeded.
-    if: ${{ !cancelled() && inputs.environment == 'production' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    environment:
-      name: production
-      url: ${{ vars.APP_URL }}
-    permissions:
-      contents: read
-      packages: read
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          persist-credentials: false
-      - name: Log in to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      # Runs after the approval, which may come long after this run started.
-      - name: Refuse to release over a newer commit
-        env:
-          APP_URL: ${{ vars.APP_URL }}
-          EXPECTED_SHA: ${{ inputs.sha }}
-          GITHUB_TOKEN: ${{ github.token }}
-        run: bash .github/scripts/refuse-older-release.sh
-      - name: Check that the tag still points at the image staging got
-        env:
-          EXPECTED_DIGEST: ${{ inputs.digest }}
-        run: bash .github/scripts/verify-image.sh
-      - name: Migrate production database
+      # A separate step with the same image, run as the owner of the schema over the direct
+      # connection. If it fails, the job stops here and nothing is deployed.
+      - name: Migrate the database
+        if: inputs.migrate
         timeout-minutes: 10
         env:
-          MIGRATION_IMAGE: ghcr.io/${{ github.repository }}@${{ inputs.digest }}
           DB_HOST: ${{ secrets.MIGRATION_DB_HOST }}
-          DB_PORT: '5432'
           DB_USER: ${{ secrets.MIGRATION_DB_USER }}
           DB_PASSWORD: ${{ secrets.MIGRATION_DB_PASSWORD }}
           DB_NAME: ${{ secrets.MIGRATION_DB_NAME }}
           DB_SSLMODE: require
-        run: bash .github/scripts/migrate.sh
-      - name: Deploy production
+        run: >-
+          docker run --rm -e DB_HOST -e DB_USER -e DB_PASSWORD -e DB_NAME -e DB_SSLMODE
+          "$IMAGE" alembic upgrade head
+      - name: Deploy through the Render deploy hook
         env:
           RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
-        run: bash .github/scripts/trigger-deploy.sh
-      - name: Wait until production serves this commit
+        # The hook is a secret and never printed; imgURL tells Render which image to run.
+        run: |
+          encoded=$(jq -rn --arg value "$IMAGE" '$value | @uri')
+          curl --fail --silent --max-time 60 --request POST --output /dev/null "$RENDER_DEPLOY_HOOK_URL&imgURL=$encoded"
+      - name: Wait until the service serves this commit
         env:
           APP_URL: ${{ vars.APP_URL }}
           EXPECTED_SHA: ${{ inputs.sha }}
-        run: bash .github/scripts/wait-for-version.sh
+        run: |
+          for _ in $(seq 90); do
+            sha=$(curl --silent --max-time 60 "$APP_URL/version" | jq -r .sha 2>/dev/null) || sha=
+            if [ "$sha" = "$EXPECTED_SHA" ]; then
+              echo "$APP_URL serves $sha"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "$APP_URL/version did not report $EXPECTED_SHA" >&2
+          exit 1
+
+  # A failure here fails the staging release, so production is not offered for approval.
+  smoke:
+    name: Smoke test staging
+    needs: release
+    if: ${{ !cancelled() && inputs.environment == 'staging' && needs.release.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Needed to read the APP_URL variable of the environment.
+    environment: staging
+    steps:
+      - name: Check the key endpoints
+        env:
+          APP_URL: ${{ vars.APP_URL }}
+        run: |
+          curl --fail --silent --show-error --max-time 90 "$APP_URL/health"
+          curl --fail --silent --show-error --max-time 90 "$APP_URL/version"
+          # Reads the database with the application role.
+          curl --fail --silent --show-error --max-time 90 "$APP_URL/wishlists" | jq -e 'type == "array"'

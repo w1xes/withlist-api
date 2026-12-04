@@ -13,7 +13,6 @@
 # Not needed at runtime
 tests
 docs
-scripts
 Dockerfile
 Dockerfile.dev
 .dockerignore

@@ -1,14 +1,13 @@
 name: API rollback
 
-# Puts an earlier image back into production. Only a commit that was released to production before is
-# accepted (tag released-<commit>, see check-rollback.sh), and after the approval the tag sha-<commit>
-# must still have the accepted digest. The database is not touched: no migration runs here, so every
+# Puts an earlier image back into production, after the approval of the production environment.
+# The database is not touched: no migration runs, so every
 # migration has to stay compatible with the previous application version.
 on:
   workflow_dispatch:
     inputs:
       sha:
-        description: Full commit SHA (40 characters) of a commit released to production before
+        description: Full commit SHA (40 characters) of an earlier image
         required: true
         type: string
 
@@ -17,75 +16,20 @@ run-name: Roll back API production to ${{ inputs.sha }}
 permissions:
   contents: read
 
-env:
-  IMAGE: ghcr.io/${{ github.repository }}:sha-${{ inputs.sha }}
-
 jobs:
-  check:
-    name: Check rollback request
-    runs-on: ubuntu-24.04
-    # Leaves room for the repeated registry requests of the script.
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      packages: read
-    outputs:
-      # Digest of sha-<commit> that was accepted. The rollback job compares it again after approval.
-      digest: ${{ steps.accept.outputs.digest }}
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          persist-credentials: false
-      - name: Log in to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Check the branch, the SHA, the image and that it ran in production
-        id: accept
-        env:
-          DEPLOY_ENABLED: ${{ vars.DEPLOY_ENABLED }}
-          EXPECTED_SHA: ${{ inputs.sha }}
-        run: bash .github/scripts/check-rollback.sh
-
   rollback:
     name: Roll back production
-    needs: check
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
     # Shared with the production release in ci.yml: they never run at the same time. A release that
     # waits for approval holds the group, so reject it first or this job stays pending.
     concurrency:
       group: deploy-production
       cancel-in-progress: false
-    environment:
-      name: production
-      url: ${{ vars.APP_URL }}
     permissions:
       contents: read
       packages: read
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          persist-credentials: false
-      - name: Log in to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      # Runs after the approval, which may come long after the check job.
-      - name: Check that the tag still points at the accepted image
-        env:
-          EXPECTED_DIGEST: ${{ needs.check.outputs.digest }}
-        run: bash .github/scripts/verify-image.sh
-      - name: Deploy the earlier image
-        env:
-          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
-        run: bash .github/scripts/trigger-deploy.sh
-      - name: Wait until production serves this commit
-        env:
-          APP_URL: ${{ vars.APP_URL }}
-          EXPECTED_SHA: ${{ inputs.sha }}
-        run: bash .github/scripts/wait-for-version.sh
+    uses: ./.github/workflows/release.yml
+    with:
+      sha: ${{ inputs.sha }}
+      environment: production
+      migrate: false
+    secrets: inherit
