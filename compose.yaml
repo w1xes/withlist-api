@@ -1,0 +1,118 @@
+# Full Wish List stack: Postgres, Redis, database migrations, API and UI.
+#   docker compose up -d --build --wait
+# Secrets come from .env (not committed, see .env.example). There are no password defaults.
+name: withlist
+
+x-database-env: &database-env
+  DB_HOST: postgres
+  DB_PORT: 5432
+  DB_USER: ${DB_USER:-withlist}
+  DB_NAME: ${DB_NAME:-withlist}
+  DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is not set. Copy .env.example to .env and replace the placeholders}
+  # The local Postgres has no TLS. Managed databases keep the default, "require".
+  DB_SSLMODE: disable
+
+services:
+  postgres:
+    image: postgres:17.11-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${DB_USER:-withlist}
+      POSTGRES_DB: ${DB_NAME:-withlist}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is not set. Copy .env.example to .env and replace the placeholders}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+  redis:
+    image: redis:7.4.12-alpine
+    restart: unless-stopped
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+  # One-shot job: brings the schema up to date and exits. The API starts only after it succeeds.
+  migrate:
+    build:
+      context: .
+      args:
+        GIT_SHA: ${GIT_SHA:-unknown}
+    image: ${API_IMAGE:-withlist-api:local}
+    restart: 'no'
+    command: [alembic, upgrade, head]
+    environment: *database-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    build:
+      context: .
+      args:
+        GIT_SHA: ${GIT_SHA:-unknown}
+    image: ${API_IMAGE:-withlist-api:local}
+    restart: unless-stopped
+    # After SIGTERM running requests get 7 s (serve.py). Set explicitly: some Docker installations
+    # kill the container sooner by default.
+    stop_grace_period: 10s
+    environment:
+      <<: *database-env
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-5}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      SECRET_KEY: ${SECRET_KEY:?SECRET_KEY is not set. Copy .env.example to .env and replace the placeholders}
+      ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-30}
+      # The addresses of the UI as the browser sees them.
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:${UI_PORT:-8081},http://127.0.0.1:${UI_PORT:-8081}}
+    ports:
+      - '127.0.0.1:${API_PORT:-8000}:8000'
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      # /health fails only without Postgres. The Redis check inside it takes at most one second.
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)"]
+      interval: 5s
+      timeout: 6s
+      retries: 10
+      start_period: 10s
+
+  ui:
+    build:
+      # By default the UI is built from the main branch of the public withlist-ui fork,
+      # so a clone of this repository alone is enough. UI_CONTEXT=../withlist-ui builds a local clone.
+      context: ${UI_CONTEXT:-https://github.com/w1xes/withlist-ui.git#main}
+      args:
+        # The commit of the UI, reported by its /version. Not GIT_SHA: that is the commit of this repository.
+        GIT_SHA: ${UI_GIT_SHA:-unknown}
+    image: ${UI_IMAGE:-withlist-ui:local}
+    restart: unless-stopped
+    environment:
+      PORT: 80
+      # Read when the container starts and served as /config.js. It is the address the browser
+      # uses, not the address of the container, so it points to the published API port on the host.
+      API_BASE: ${API_BASE:-http://localhost:${API_PORT:-8000}}
+    ports:
+      - '127.0.0.1:${UI_PORT:-8081}:80'
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:80/version']
+      interval: 3s
+      timeout: 3s
+      retries: 15
+      start_period: 3s
+
+volumes:
+  pgdata:

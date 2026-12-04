@@ -25,6 +25,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # Users registered without a name would make SET NOT NULL fail, so they get an empty one.
+    op.execute("UPDATE users SET full_name = '' WHERE full_name IS NULL")
     op.alter_column('users', 'full_name',
                     existing_type=sa.String(),
                     nullable=False)

@@ -1,16 +1,14 @@
 #!/usr/bin/env python3
 
-import os
 import sys
-import subprocess
 import uvicorn
 
 
 def check_dependencies():
     try:
-        import fastapi
-        import redis
-        import sqlalchemy
+        import fastapi  # noqa: F401
+        import redis  # noqa: F401
+        import sqlalchemy  # noqa: F401
         print("✅ All dependencies installed")
         return True
     except ImportError as e:
