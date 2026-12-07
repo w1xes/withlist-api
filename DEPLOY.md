@@ -7,7 +7,8 @@
 | staging | <https://withlist-api-staging.onrender.com> | <https://withlist-ui-staging.onrender.com> | проєкт `wishlist-staging` | Aiven for Valkey |
 | production | <https://withlist-api-prod.onrender.com> | <https://withlist-ui-prod.onrender.com> | проєкт `wishlist-prod` | Upstash |
 
-Стан на 2026-12-07: чотири сервіси працюють на Render, release через GitHub Actions увімкнено.
+Стан на 2026-12-07: чотири сервіси працюють на Render, перший release через GitHub Actions пройшов staging і
+production.
 
 Відхилення від умови: Redis staging розміщений в Aiven, а не в Upstash (безкоштовний план Upstash дає одну базу).
 Безкоштовний сервіс Aiven вимикається без активності (тоді `/health` показує `"redis": "unhealthy"`): перед release і
@@ -166,11 +167,11 @@ docker compose exec -T postgres dropdb -U withlist schema_reference
 Чому так: production отримує той самий образ, що пройшов staging. Ціна: помилку в `API_BASE` видно лише під час
 роботи, значення підставляється без перевірки, і є зайвий запит `/config.js`.
 
-Перевірка на Render (2026-12-04, сервіси створені вручну з одного образу):
+Перевірка на Render (2026-12-07, після release):
 
 | Запит | staging | production |
 |---|---|---|
-| `GET /version` | `4c9c6ac` | `4c9c6ac` |
+| `GET /version` | `e47698e` | `e47698e` |
 | `apiBase` у `/config.js` | `https://withlist-api-staging.onrender.com` | `https://withlist-api-prod.onrender.com` |
 | `GET /login`, `GET /wishlists/1` | 200, 200 | 200, 200 |
 | відсутній файл в `/assets/` | 404 | 404 |
@@ -193,7 +194,25 @@ rollback стоятиме в черзі за ним.
 **Pooler.** Застосунок іде через pooled endpoint Neon (PgBouncer, режим `transaction`): багато коротких транзакцій
 ділять мало серверних з'єднань. Міграції та `pg_dump` ідуть напряму, бо потребують сесії.
 
-**Доказ запусків** (staging → approval → production з одним sha, один rollback): _ще не виконано_.
+**Доказ запусків** (2026-12-07, час UTC):
+
+| Крок | [API](https://github.com/w1xes/withlist-api/actions/runs/47855852524) | [UI](https://github.com/w1xes/withlist-ui/actions/runs/47855843628) |
+|---|---|---|
+| sha | `6c89c2f368f4c62f92fa0beec4fb3547eb6410e3` | `e47698e777201242cc9cabab9f86b3e875fcc657` |
+| staging: deploy (API — з міграцією) | 15:37:40–15:38:21 | 15:36:37–15:37:07 |
+| smoke test staging | пройшов, 15:38:31 | пройшов, 15:37:15 |
+| approval production | `w1xes` | `w1xes` |
+| production: deploy (API — з міграцією) | 19:28:50–19:29:46 | 19:28:46–19:29:15 |
+| `/version` staging і production | той самий sha | той самий sha |
+
+Міграція порожньої бази Neon staging (з логу job):
+
+```console
+INFO  [alembic.runtime.migration] Running upgrade  -> b53f680d0719, create initial tables
+INFO  [alembic.runtime.migration] Running upgrade b53f680d0719 -> 097b917cc3f3, Make full_name nullable
+```
+
+Rollback: _ще не виконано_.
 
 ## Завдання 6: експлуатація
 
@@ -264,7 +283,7 @@ docker rm -f -v restore-db; rm prod.dump; unset PGPASSWORD
 | Бонус | Стан |
 |---|---|
 | Один образ UI | реалізовано |
-| Smoke test, що блокує production | реалізовано в `release.yml`; запуск ще не виконано |
-| Окремі ролі бази | SQL вище; на Neon ще не виконано |
-| Pooler | `DB_HOST` — pooled, міграції — direct; ще не перевірено наживо |
+| Smoke test, що блокує production | реалізовано в `release.yml`; пройшов у запусках вище |
+| Окремі ролі бази | міграції — `neondb_owner`, застосунок — `withlist_app` (лише дані) |
+| Pooler | `DB_HOST` застосунку — pooled, `MIGRATION_DB_HOST` — direct |
 | Expand/contract | не зроблено |
