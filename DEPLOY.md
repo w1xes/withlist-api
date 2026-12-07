@@ -7,9 +7,11 @@
 | staging | <https://withlist-api-staging.onrender.com> | <https://withlist-ui-staging.onrender.com> | проєкт `wishlist-staging` | Aiven for Valkey |
 | production | <https://withlist-api-prod.onrender.com> | <https://withlist-ui-prod.onrender.com> | проєкт `wishlist-prod` | Upstash |
 
-Стан на 2026-12-04: обидва UI працюють на Render; API-сервіси ще не задеплоєні, pipeline з release ще не запускався.
+Стан на 2026-12-07: чотири сервіси працюють на Render, release через GitHub Actions увімкнено.
 
 Відхилення від умови: Redis staging розміщений в Aiven, а не в Upstash (безкоштовний план Upstash дає одну базу).
+Безкоштовний сервіс Aiven вимикається без активності (тоді `/health` показує `"redis": "unhealthy"`): перед release і
+захистом перевірте в консолі Aiven, що він увімкнений.
 
 ## Pipeline
 
@@ -27,6 +29,7 @@ flowchart TD
 - `release.yml`: один job на середовище (міграція, deploy, очікування `/version`) і smoke test лише для staging.
   Якщо міграція впала, deploy не починається; якщо staging або smoke test впали, production не пропонується.
 - `rollback.yml` викликає `release.yml` для production з `migrate: false` (в UI міграцій немає).
+- Release запускає лише push у `main`: сама зміна `DEPLOY_ENABLED` нічого не деплоїть.
 - Образ збирається один раз за запуск, `latest` не публікується. Не запускайте «Re-run all jobs» для старих запусків
   і не підтверджуйте старий запуск після новішого release: перший перезбирає тег, другий викочує старіший код.
 
@@ -60,8 +63,13 @@ unset HOOK
 | withlist-api | `MIGRATION_DB_HOST` (direct, без `-pooler`), `MIGRATION_DB_USER`, `MIGRATION_DB_PASSWORD`, `MIGRATION_DB_NAME`, `RENDER_DEPLOY_HOOK_URL` | `APP_URL` (середовища), `DEPLOY_ENABLED=true` (репозиторію, задається останньою) |
 | withlist-ui | `RENDER_DEPLOY_HOOK_URL` | ті самі |
 
-**Роль бази для застосунку.** Виконується в SQL Editor кожного проєкту Neon (від `neondb_owner`), з окремим паролем
-на середовище. Роль не створюйте кнопкою в консолі: такі ролі отримують зайві права.
+**Роль бази для застосунку.** Створюється в кожному проєкті Neon від `neondb_owner`, з окремим паролем на середовище.
+Виконуйте SQL через `psql` (прямий host), а не через SQL Editor: редактор зберігає запит із паролем в історії. Роль не
+створюйте кнопкою в консолі: такі ролі отримують зайві права.
+
+```bash
+docker run --rm -it postgres:18.7-alpine psql "host=<прямий host> user=neondb_owner dbname=neondb sslmode=require"
+```
 
 ```sql
 CREATE ROLE withlist_app LOGIN PASSWORD '<довгий випадковий пароль>';
@@ -72,7 +80,7 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE O
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO withlist_app;
 ```
 
-Після першої міграції ще раз у SQL Editor: `REVOKE INSERT, UPDATE, DELETE ON alembic_version FROM withlist_app;`
+Після першої міграції тим самим способом: `REVOKE INSERT, UPDATE, DELETE ON alembic_version FROM withlist_app;`
 
 Облікові дані є лише в налаштуваннях Render і в secrets GitHub. З'єднання тільки через TLS (`sslmode=require`,
 `rediss://`).
