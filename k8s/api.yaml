@@ -64,7 +64,7 @@ spec:
           # not change the result, but without it the answer takes about 1 s, hence the timeout.
           readinessProbe:
             httpGet:
-              path: /health
+              path: /healthz
               port: http
             periodSeconds: 5
             timeoutSeconds: 5
