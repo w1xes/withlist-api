@@ -1,0 +1,47 @@
+name: K8s
+
+# GitHub cannot reach the local cluster, so a pull request is checked in a temporary one.
+# No paths filter: "K8s check" is a required check and must report on every pull request.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: K8s check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Validate the manifests
+        run: |
+          set -o pipefail
+          kubectl kustomize k8s |
+            docker run --rm -i ghcr.io/yannh/kubeconform:v0.8.0 -strict -summary -kubernetes-version 1.36.7
+      - name: Install k3d
+        run: |
+          curl -fsSL -o k3d https://github.com/k3d-io/k3d/releases/download/v5.9.0/k3d-linux-amd64
+          echo '06d8f25bc3a971c4eb29e0ff08429b180402db0f4dec838c9eac427e296800a0  k3d' | sha256sum -c
+          sudo install -m 0755 k3d /usr/local/bin/k3d
+          rm k3d
+      # The same script as on a laptop. It generates throwaway passwords for this cluster.
+      - name: Create a cluster and deploy
+        shell: pwsh
+        run: ./k8s/up.ps1
+      - name: Check /health and a UI page through the Ingress
+        run: |
+          retry='--retry 10 --retry-delay 3 --retry-all-errors'
+          curl -fsS $retry http://api.wishlist.localhost:8080/health
+          echo
+          curl -fsS $retry http://wishlist.localhost:8080/login | grep -F '<div id="app">'
+      - name: Show the cluster state
+        if: failure()
+        run: |
+          kubectl get nodes -o wide
+          kubectl -n wishlist get pods,jobs,svc,ingress -o wide
+          kubectl -n wishlist get events --sort-by=.lastTimestamp | tail -n 30
+          kubectl -n wishlist logs -l app=wishlist --all-containers --prefix --tail=30

@@ -1,0 +1,76 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: wishlist
+
+labels:
+  - pairs:
+      app: wishlist
+    includeTemplates: true
+
+resources:
+  - namespace.yaml
+  - postgres.yaml
+  - redis.yaml
+  - migrate.yaml
+  - api.yaml
+  - ui.yaml
+  - ingress.yaml
+
+# The image tags are set only here. To release another commit, change newTag and run k8s/up.ps1.
+images:
+  - name: ghcr.io/w1xes/withlist-api
+    newTag: sha-a5e831b89145764fc48b87c65cbfeada07086790
+  - name: ghcr.io/w1xes/withlist-ui
+    newTag: sha-e47698e777201242cc9cabab9f86b3e875fcc657
+
+# A Job cannot be changed, so every API image gets a Job of its own: migrate-sha-<commit>.
+replacements:
+  - source:
+      kind: Job
+      name: migrate-TAG
+      fieldPath: spec.template.spec.containers.[name=migrate].image
+      options:
+        delimiter: ':'
+        index: 1
+    targets:
+      - select:
+          kind: Job
+          name: migrate-TAG
+        fieldPaths:
+          - metadata.name
+        options:
+          delimiter: '-'
+          index: 1
+
+# The same variables as on the PaaS. The passwords are in a Secret that k8s/up.ps1 creates.
+# The name of a generated ConfigMap includes a hash of its content, so a changed value restarts the pods.
+configMapGenerator:
+  - name: db-config
+    literals:
+      - DB_HOST=postgres
+      - DB_PORT=5432
+      - DB_NAME=wishlist
+      - DB_USER=wishlist
+      # The database is reachable only inside the cluster and has no TLS.
+      - DB_SSLMODE=disable
+    options:
+      labels:
+        component: config
+  - name: api-config
+    literals:
+      - REDIS_URL=redis://redis:6379/0
+      - ALLOWED_ORIGINS=http://wishlist.localhost:8080
+      - ALGORITHM=HS256
+      - ACCESS_TOKEN_EXPIRE_MINUTES=30
+      - DB_POOL_SIZE=5
+      - DB_MAX_OVERFLOW=5
+    options:
+      labels:
+        component: config
+  - name: ui-config
+    literals:
+      # The address the browser uses, not the Service name.
+      - API_BASE=http://api.wishlist.localhost:8080
+    options:
+      labels:
+        component: config

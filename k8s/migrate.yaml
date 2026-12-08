@@ -1,0 +1,39 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  # TAG is replaced with the image tag, see kustomization.yaml.
+  name: migrate-TAG
+  labels:
+    component: migrate
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 300
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app: wishlist
+        component: migrate
+    spec:
+      enableServiceLinks: false
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: ghcr.io/w1xes/withlist-api
+          command: ["alembic", "upgrade", "head"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 96Mi
+            limits:
+              cpu: "1"
+              memory: 192Mi
+          envFrom:
+            - configMapRef:
+                name: db-config
+          env:
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: wishlist-secrets
+                  key: DB_PASSWORD

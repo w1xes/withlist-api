@@ -1,0 +1,94 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  labels:
+    component: api
+spec:
+  selector:
+    app: wishlist
+    component: api
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  labels:
+    component: api
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      # A new pod must be ready before an old one is stopped.
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app: wishlist
+      component: api
+  template:
+    metadata:
+      labels:
+        app: wishlist
+        component: api
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: api
+          image: ghcr.io/w1xes/withlist-api
+          ports:
+            - name: http
+              containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: db-config
+            - configMapRef:
+                name: api-config
+          env:
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: wishlist-secrets
+                  key: DB_PASSWORD
+            - name: SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: wishlist-secrets
+                  key: SECRET_KEY
+          # Can this pod serve requests? /health queries the database. Redis is only a cache and does
+          # not change the result, but without it the answer takes about 1 s, hence the timeout.
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 2
+          # Is the process alive? /version touches neither the database nor Redis: restarting the
+          # pods would not bring a broken database back.
+          livenessProbe:
+            httpGet:
+              path: /version
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          # Measured with kubectl top, see K8S.md.
+          resources:
+            requests:
+              cpu: 200m
+              memory: 80Mi
+            limits:
+              cpu: "2"
+              memory: 160Mi
+          lifecycle:
+            # Keep serving while Traefik removes the pod from its list; uvicorn stops accepting
+            # connections as soon as it gets SIGTERM.
+            preStop:
+              sleep:
+                seconds: 5

@@ -7,6 +7,11 @@ on:
   push:
     branches: [main]
     tags: ['v*']
+    # Changes to the Kubernetes manifests do not change the image, so they do not release it.
+    paths-ignore:
+      - 'k8s/**'
+      - K8S.md
+      - .github/workflows/k8s.yml
 
 permissions:
   contents: read

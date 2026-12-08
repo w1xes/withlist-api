@@ -1,0 +1,16 @@
+# Local cluster for the application: k3d cluster create --config k8s/cluster.yaml
+apiVersion: k3d.io/v1alpha5
+kind: Simple
+metadata:
+  name: wishlist
+servers: 1
+agents: 2
+image: rancher/k3s:v1.36.7-k3s1
+kubeAPI:
+  # The kubeconfig then points at 127.0.0.1 and not at host.docker.internal.
+  hostIP: "127.0.0.1"
+ports:
+  # http://*.localhost:8080 -> the built-in Traefik.
+  - port: 127.0.0.1:8080:80
+    nodeFilters:
+      - loadbalancer
