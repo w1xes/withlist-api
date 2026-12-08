@@ -7,8 +7,7 @@
 | staging | <https://withlist-api-staging.onrender.com> | <https://withlist-ui-staging.onrender.com> | проєкт `wishlist-staging` | Aiven for Valkey |
 | production | <https://withlist-api-prod.onrender.com> | <https://withlist-ui-prod.onrender.com> | проєкт `wishlist-prod` | Upstash |
 
-Стан на 2026-12-07: чотири сервіси працюють на Render, перший release через GitHub Actions пройшов staging і
-production.
+Стан на 2026-12-08: чотири сервіси працюють на Render, release через GitHub Actions і rollback production перевірені.
 
 Відхилення від умови: Redis staging розміщений в Aiven, а не в Upstash (безкоштовний план Upstash дає одну базу).
 Безкоштовний сервіс Aiven вимикається без активності (тоді `/health` показує `"redis": "unhealthy"`): перед release і
@@ -212,7 +211,15 @@ INFO  [alembic.runtime.migration] Running upgrade  -> b53f680d0719, create initi
 INFO  [alembic.runtime.migration] Running upgrade b53f680d0719 -> 097b917cc3f3, Make full_name nullable
 ```
 
-Rollback: _ще не виконано_.
+**Rollback API production** (2026-12-08, час UTC):
+
+| Крок | Результат |
+|---|---|
+| [другий release](https://github.com/w1xes/withlist-api/actions/runs/47903507318), `a5e831b89145764fc48b87c65cbfeada07086790` | staging 2026-12-07, production після approval 15:35:02–15:35:47 |
+| [rollback](https://github.com/w1xes/withlist-api/actions/runs/48095697921) на `6c89c2f368f4c62f92fa0beec4fb3547eb6410e3` | approval `w1xes`, 15:37:06–15:37:46 |
+| крок «Migrate the database» | пропущений, схема не змінювалася |
+| `/version` після rollback | production `6c89c2f`, staging лишився на `a5e831b` |
+| дані production | ті самі два списки |
 
 ## Завдання 6: експлуатація
 
